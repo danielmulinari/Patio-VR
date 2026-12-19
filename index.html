@@ -67,6 +67,7 @@ body.vr #vrst{display:block}
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
 <script src="fotos.js"></script>
+<script src="decals.js"></script>
 <script>
 {
 const $=i=>document.getElementById(i);
@@ -90,18 +91,24 @@ const projs=shots.map(s=>{const c=new T.PerspectiveCamera(2*Math.atan(1106/1660)
  return new T.Matrix4().multiplyMatrices(c.projectionMatrix,c.matrixWorldInverse)});
 
 // ---------- texturas ----------
-let loaded=0;const tex={};
-for(const s of shots){const img=new Image();img.onload=()=>{tex[s.k].needsUpdate=true;if(++loaded===3){$('pg').textContent='Pronto!';$('go').disabled=false}};
- img.src='data:image/jpeg;base64,'+window.FOTOS[s.k];const t=new T.Texture(img);t.minFilter=T.LinearMipmapLinearFilter;t.anisotropy=4;tex[s.k]=t}
+let loaded=0;const tex={},DC=window.DECALS,NT=3+Object.keys(DC).length;
+function mkTex(b64){const img=new Image(),t=new T.Texture(img);img.onload=()=>{t.needsUpdate=true;if(++loaded===NT){$('pg').textContent='Pronto!';$('go').disabled=false}else $('pg').textContent='Carregando as fotos… '+Math.round(loaded/NT*100)+'%'};
+ img.src='data:image/jpeg;base64,'+b64;t.minFilter=T.LinearMipmapLinearFilter;t.anisotropy=8;return t}
+for(const s of shots)tex[s.k]=mkTex(window.FOTOS[s.k]);
+const dtex={};for(const k in DC)if(k!=='ceu')dtex[k]=mkTex(DC[k].img);
 
 // ---------- material que projeta as fotos sobre o modelo ----------
 const viewPos={value:new T.Vector3()};
-function photoMat(interior){return new T.ShaderMaterial({side:T.DoubleSide,
+function photoMat(interior,dk,part){
+ const H=dk?DC[dk][part]:[1,0,0,0,1,0,0,0,1];const fl=part==='floor';
+ return new T.ShaderMaterial({side:T.DoubleSide,
  uniforms:{tA:{value:tex.A},tB:{value:tex.B},tC:{value:tex.C},mA:{value:projs[0]},mB:{value:projs[1]},mC:{value:projs[2]},
   pA:{value:new T.Vector3(...shots[0].pos)},pB:{value:new T.Vector3(...shots[1].pos)},pC:{value:new T.Vector3(...shots[2].pos)},
-  viewPos,inside:{value:interior?1:0}},
+  viewPos,inside:{value:interior?1:0},
+  tD:{value:dk?dtex[dk]:tex.A},HD:{value:new T.Matrix3().set(...H)},hasD:{value:dk?1:0},
+  DU:{value:new T.Vector4(0,0,1,0)},DV:{value:fl?new T.Vector4(1,0,0,0):new T.Vector4(0,1,0,0)}},
  vertexShader:`varying vec3 vW;varying vec3 vN;void main(){vec4 w=modelMatrix*vec4(position,1.);vW=w.xyz;vN=normalize(mat3(modelMatrix)*normal);gl_Position=projectionMatrix*viewMatrix*w;}`,
- fragmentShader:`uniform sampler2D tA,tB,tC;uniform mat4 mA,mB,mC;uniform vec3 pA,pB,pC,viewPos;uniform float inside;varying vec3 vW;varying vec3 vN;
+ fragmentShader:`uniform sampler2D tA,tB,tC;uniform mat4 mA,mB,mC;uniform vec3 pA,pB,pC,viewPos;uniform float inside,hasD;uniform sampler2D tD;uniform mat3 HD;uniform vec4 DU,DV;varying vec3 vW;varying vec3 vN;
  float wt(mat4 m,vec3 pc,vec3 N,out vec2 uv,float topCut,float botCut){vec4 c=m*vec4(vW,1.);if(c.w<=0.)return 0.;uv=c.xy/c.w*.5+.5;
   if(uv.x<0.||uv.x>1.||uv.y<0.||uv.y>1.)return 0.;vec3 tp=pc-vW;if(dot(N,normalize(tp))<.03)return 0.;
   float e=.035,f=smoothstep(0.,e,uv.x)*smoothstep(0.,e,1.-uv.x)*smoothstep(0.,e,uv.y)*smoothstep(0.,e,1.-uv.y)*(1.-smoothstep(topCut-.03,topCut,uv.y))*smoothstep(botCut,botCut+.03,uv.y);
@@ -113,15 +120,32 @@ function photoMat(interior){return new T.ShaderMaterial({side:T.DoubleSide,
   float wa=wt(mA,pA,N,ua,1.01,-1.),wb=wt(mB,pB,N,ub,.92,-1.);wc*=smoothstep(.12,.15,uc.y)*1.5*smoothstep(6.5,3.5,distance(viewPos,pC));
   if(wa>0.){col+=wa*texture2D(tA,ua).rgb;s+=wa;}if(wb>0.){col+=wb*texture2D(tB,ub).rgb;s+=wb;}if(wc>0.){col+=wc*texture2D(tC,uc).rgb;s+=wc;}
   if(s<1e-6){float h=clamp((vW.y-2.)/7.,0.,1.);col=mix(vec3(.72,.68,.6),vec3(.55,.72,.9),h);}else col/=s;
+  if(vW.y>3.2){float sk=step(.06,col.b-col.r)*step(.45,col.b)+step(.8,min(col.r,min(col.g,col.b)));if(sk>.5)discard;}// céu da foto: deixa ver o céu de verdade
+  if(hasD>.5){vec3 q=HD*vec3(dot(vec4(vW,1.),DU),dot(vec4(vW,1.),DV),1.);
+   if(q.z>0.){vec2 d=q.xy/q.z;if(d.x>0.&&d.x<1.&&d.y>0.&&d.y<1.){float e=.05;
+    float f=smoothstep(0.,e,d.x)*smoothstep(0.,e,1.-d.x)*smoothstep(0.,e,d.y)*smoothstep(0.,e,1.-d.y)*smoothstep(7.5,3.,distance(viewPos,vW));
+    col=mix(col,texture2D(tD,d).rgb,f);}}}
   gl_FragColor=vec4(col,1.);}`})}
 const M=photoMat(false),MI=photoMat(true);
 
 // ---------- modelo do pátio ----------
 function quad(w,h,x,y,z,ry,mat){const m=new T.Mesh(new T.PlaneGeometry(w,h),mat);m.position.set(x,y,z);m.rotation.y=ry;scene.add(m);return m}
 const L=GATE-SHED,MZ=(GATE+SHED)/2,W=XH-XW,MX=(XW+XH)/2;
-const floor=new T.Mesh(new T.PlaneGeometry(W,L),M);floor.rotation.x=-Math.PI/2;floor.position.set(MX,0,MZ);scene.add(floor);
-quad(L,H,XW,H/2,MZ,Math.PI/2,M);      // lado do muro e das rosas
-quad(L,H,XH,H/2,MZ,-Math.PI/2,M);     // parede da casa
+const mats={};const MD=(k,part)=>mats[k+part]||(mats[k+part]=photoMat(false,k,part));
+// pedaço de chão entre x1..x2 e z1..z2 (z1 > z2)
+function fl(x1,x2,z1,z2,mat){const m=new T.Mesh(new T.PlaneGeometry(x2-x1,z1-z2),mat);m.rotation.x=-Math.PI/2;m.position.set((x1+x2)/2,0,(z1+z2)/2);scene.add(m)}
+// pedaço de parede lateral (x fixo) entre z1 e z2, altura h
+function side(x,z1,z2,h,mat,ry){quad(z1-z2,h,x,h/2,(z1+z2)/2,ry,mat)}
+const S=XW+1.0,z=k=>DC[k].z;
+// chão: faixa do canteiro (perto do muro) e o resto do caminho
+fl(XW,S,GATE,z('rosa1')[0],M);fl(XW,S,z('rosa1')[0],z('rosa1')[1],MD('rosa1','floor'));fl(XW,S,z('rosa1')[1],z('rosa2')[0],M);fl(XW,S,z('rosa2')[0],z('rosa2')[1],MD('rosa2','floor'));fl(XW,S,z('rosa2')[1],z('rosa3')[0],M);
+fl(XW,S,z('rosa3')[0],z('rosa3')[1],MD('rosa3','floor'));fl(XW,S,z('rosa3')[1],SHED,MD('vasos','floor'));
+fl(S,XH,GATE,SHED+2.25,M);fl(S,XH,SHED+2.25,SHED,MD('vasos','floor'));
+// muro com as rosas e os vasos
+const WZ=[GATE,null,z('rosa1')[0],'rosa1',z('rosa1')[1],null,z('rosa2')[0],'rosa2',z('rosa2')[1],null,z('rosa3')[0],'rosa3',z('rosa3')[1],null,z('vasos')[0],'vasos',SHED];
+for(let i=0;i<WZ.length-1;i+=2)side(XW,WZ[i],WZ[i+2],H,WZ[i+1]?MD(WZ[i+1],'wall'):M,Math.PI/2);
+// parede da casa (mais baixa, para o céu de verdade aparecer em cima), com a porta
+const HH=3.4,pz=z('porta');side(XH,GATE,pz[0],HH,M,-Math.PI/2);side(XH,pz[0],pz[1],HH,MD('porta','wall'),-Math.PI/2);side(XH,pz[1],SHED,HH,M,-Math.PI/2);
 quad(W,H,MX,H/2,GATE,Math.PI,M);      // portão e rua
 // frente da cozinha com a porta aberta
 quad(DOOR.x1-XW,H,(XW+DOOR.x1)/2,H/2,SHED,0,M);
@@ -133,9 +157,10 @@ quad(RD,RH,RX1,RH/2,RZ,Math.PI/2,MI);quad(RD,RH,RX2,RH/2,RZ,-Math.PI/2,MI);quad(
 {const f=new T.Mesh(new T.PlaneGeometry(RX2-RX1,RD),MI);f.rotation.x=-Math.PI/2;f.position.set((RX1+RX2)/2,.002,RZ);scene.add(f);
  const c=new T.Mesh(new T.PlaneGeometry(RX2-RX1,RD),MI);c.rotation.x=Math.PI/2;c.position.set((RX1+RX2)/2,RH,RZ);scene.add(c)}
 // céu
-scene.add(new T.Mesh(new T.SphereGeometry(80,24,12),new T.ShaderMaterial({side:T.BackSide,depthWrite:false,
+const skyT=mkTex(DC.ceu.img);skyT.wrapS=skyT.wrapT=T.ClampToEdgeWrapping;
+scene.add(new T.Mesh(new T.SphereGeometry(80,32,16),new T.ShaderMaterial({side:T.BackSide,depthWrite:false,uniforms:{t:{value:skyT}},
  vertexShader:'varying vec3 p;void main(){p=normalize(position);gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}',
- fragmentShader:'varying vec3 p;void main(){gl_FragColor=vec4(mix(vec3(.82,.88,.94),vec3(.31,.56,.84),clamp(p.y,0.,1.)),1.);}'})));
+ fragmentShader:'uniform sampler2D t;varying vec3 p;void main(){float e=asin(clamp(p.y,0.,1.))/1.5708;float a=atan(p.z,p.x)/1.5708;float u=abs(mod(a,2.)-1.);gl_FragColor=texture2D(t,vec2(.03+u*.94,.08+e*.9));}'})));
 
 // ---------- som ambiente ----------
 let ac=null,master=null,muted=false;
@@ -215,6 +240,7 @@ function loop(){const dt=Math.min(clock.getDelta(),.05);const gp=pad();
   for(const e of[-1,1]){const x=e<0?0:w/2;ren.setViewport(x,0,w/2,h);ren.setScissor(x,0,w/2,h);cam.translateX(e*.032);ren.render(scene,cam);cam.translateX(-e*.032)}ren.setScissorTest(false)}
  else{ren.setViewport(0,0,innerWidth,innerHeight);ren.render(scene,cam)}
  requestAnimationFrame(loop)}
+window.__ir=(x,z,y,p)=>{me.x=x;me.z=z;yaw=y*D;pitch=p*D};// atalho para testes
 resize();loop();
 }
 </script>
